@@ -1,0 +1,108 @@
+name: Submit to addons.mozilla.org
+description: >-
+  Submits a built Firefox add-on (a web-ext build .zip, or a source directory) to addons.mozilla.org
+  with `web-ext sign`, optionally with release notes. For the listed channel it returns once AMO
+  accepted the upload unless approval-timeout is set; review then happens on AMO.
+inputs:
+  source:
+    description: Path to the add-on .zip/.xpi built by `web-ext build`, or to its source directory.
+    required: true
+  api-key:
+    description: AMO API key (JWT issuer), from https://addons.mozilla.org/developers/addon/api/key/.
+    required: true
+  api-secret:
+    description: AMO API secret (JWT secret).
+    required: true
+  channel:
+    description: listed (public on AMO) or unlisted (self-distributed, signed only).
+    default: listed
+  release-notes-file:
+    description: Markdown release notes for this version. Optional.
+    default: ""
+  release-notes-locale:
+    description: Locale of the release notes.
+    default: en-US
+  metadata-file:
+    description: >-
+      Extra JSON metadata merged into --amo-metadata (see the addons-server API docs). Needed for an
+      add-on's very first submission (categories, license, summary...). Optional.
+    default: ""
+  approval-timeout:
+    description: >-
+      Milliseconds to wait for AMO to approve the version and return the signed .xpi. 0 returns right
+      after the upload is validated (usual for listed add-ons, whose review can take days).
+    default: "0"
+  web-ext-version:
+    description: web-ext version to run with npx.
+    default: 10.8.0
+outputs:
+  artifacts-dir:
+    description: Directory with the signed .xpi (when web-ext got it back) and web-ext's upload state.
+    value: ${{ steps.dirs.outputs.artifacts }}
+runs:
+  using: composite
+  steps:
+    - id: dirs
+      shell: bash
+      env:
+        SOURCE: ${{ inputs.source }}
+        API_KEY: ${{ inputs.api-key }}
+        API_SECRET: ${{ inputs.api-secret }}
+        CHANNEL: ${{ inputs.channel }}
+      run: |
+        if [[ -z "$API_KEY" || -z "$API_SECRET" ]]; then
+          echo "::error title=AMO credentials missing::api-key and api-secret are empty. Add the AMO API key and secret as secrets."
+          exit 1
+        fi
+        if [[ "$CHANNEL" != listed && "$CHANNEL" != unlisted ]]; then
+          echo "::error::channel must be listed or unlisted, got '$CHANNEL'"
+          exit 1
+        fi
+        work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/amo-submit.XXXXXX")"
+        if [[ -d "$SOURCE" ]]; then
+          src="$(cd "$SOURCE" && pwd)"
+        elif [[ -f "$SOURCE" ]]; then
+          src="$work/src"
+          mkdir -p "$src"
+          unzip -q "$SOURCE" -d "$src"
+        else
+          echo "::error::source '$SOURCE' doesn't exist"
+          exit 1
+        fi
+        test -f "$src/manifest.json" || { echo "::error::no manifest.json in $SOURCE"; exit 1; }
+        mkdir -p "$work/artifacts"
+        {
+          echo "src=$src"
+          echo "artifacts=$work/artifacts"
+          echo "metadata=$work/amo-metadata.json"
+        } >> "$GITHUB_OUTPUT"
+        echo "Submitting $(jq -r '"\(.name) \(.version)"' "$src/manifest.json") to the $CHANNEL channel"
+
+    - shell: bash
+      env:
+        INPUT_RELEASE_NOTES_FILE: ${{ inputs.release-notes-file }}
+        INPUT_RELEASE_NOTES_LOCALE: ${{ inputs.release-notes-locale }}
+        INPUT_METADATA_FILE: ${{ inputs.metadata-file }}
+        INPUT_OUT: ${{ steps.dirs.outputs.metadata }}
+      run: node "$GITHUB_ACTION_PATH/metadata.mjs"
+
+    - shell: bash
+      # web-ext reads the credentials from these variables, which keeps them off the command line.
+      env:
+        WEB_EXT_API_KEY: ${{ inputs.api-key }}
+        WEB_EXT_API_SECRET: ${{ inputs.api-secret }}
+        WEB_EXT_VERSION: ${{ inputs.web-ext-version }}
+        CHANNEL: ${{ inputs.channel }}
+        APPROVAL_TIMEOUT: ${{ inputs.approval-timeout }}
+        SRC: ${{ steps.dirs.outputs.src }}
+        ARTIFACTS: ${{ steps.dirs.outputs.artifacts }}
+        METADATA: ${{ steps.dirs.outputs.metadata }}
+      run: |
+        npx --yes "web-ext@${WEB_EXT_VERSION}" sign \
+          --no-config-discovery \
+          --no-input \
+          --source-dir "$SRC" \
+          --artifacts-dir "$ARTIFACTS" \
+          --channel "$CHANNEL" \
+          --approval-timeout "$APPROVAL_TIMEOUT" \
+          --amo-metadata "$METADATA"

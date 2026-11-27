@@ -1,0 +1,29 @@
+# Reusable: fail a pull request whose title isn't a Conventional Commits header. With squash merges
+# the title becomes the commit on the default branch, which is what decides the next version.
+name: Conventional PR title
+
+on:
+  workflow_call:
+    inputs:
+      types:
+        description: Allowed commit types, comma separated.
+        type: string
+        default: feat,fix,perf,revert,docs,style,refactor,test,build,ci,chore
+      require-scope:
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  pr-title:
+    name: Conventional PR title
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: iiriix/github-workflows/actions/conventional-title@v0.1
+        with:
+          title: ${{ github.event.pull_request.title }}
+          types: ${{ inputs.types }}
+          require-scope: ${{ inputs.require-scope }}

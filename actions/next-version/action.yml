@@ -1,0 +1,66 @@
+name: Next semantic version
+description: >-
+  Computes the next SemVer version from the latest version tag and the Conventional Commits made
+  since, and renders Markdown release notes. Read-only: it creates no tags or commits.
+inputs:
+  tag-prefix:
+    description: Prefix of version tags.
+    default: v
+  base-version:
+    description: Version to bump from when no version tag exists yet.
+    default: 0.0.0
+  force-bump:
+    description: Release with this bump (patch, minor or major) even without releasable commits.
+    default: ""
+  minor-types:
+    description: Commit types that bump the minor version.
+    default: feat
+  patch-types:
+    description: Commit types that bump the patch version.
+    default: fix,perf,revert
+  pre-major-breaking-is-minor:
+    description: Below 1.0.0, a breaking change bumps the minor version and a feature the patch version.
+    default: "true"
+  working-directory:
+    description: 'Git working tree to inspect. It must be a full clone (actions/checkout `fetch-depth: 0`).'
+    default: .
+outputs:
+  release:
+    description: '"true" when a release is due.'
+    value: ${{ steps.run.outputs.release }}
+  bump:
+    description: patch, minor, major, or empty.
+    value: ${{ steps.run.outputs.bump }}
+  version:
+    description: Next version (equals previous-version when no release is due).
+    value: ${{ steps.run.outputs.version }}
+  tag:
+    description: Next version tag, with the prefix.
+    value: ${{ steps.run.outputs.tag }}
+  previous-version:
+    description: Latest released version (or base-version).
+    value: ${{ steps.run.outputs.previous-version }}
+  previous-tag:
+    description: Latest version tag, empty when there is none.
+    value: ${{ steps.run.outputs.previous-tag }}
+  notes:
+    description: Markdown release notes.
+    value: ${{ steps.run.outputs.notes }}
+  notes-file:
+    description: Path of a file holding the release notes.
+    value: ${{ steps.run.outputs.notes-file }}
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INPUT_TAG_PREFIX: ${{ inputs.tag-prefix }}
+        INPUT_BASE_VERSION: ${{ inputs.base-version }}
+        INPUT_FORCE_BUMP: ${{ inputs.force-bump }}
+        INPUT_MINOR_TYPES: ${{ inputs.minor-types }}
+        INPUT_PATCH_TYPES: ${{ inputs.patch-types }}
+        INPUT_PRE_MAJOR_BREAKING_IS_MINOR: ${{ inputs.pre-major-breaking-is-minor }}
+        INPUT_COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit
+      run: node "$GITHUB_ACTION_PATH/index.mjs"

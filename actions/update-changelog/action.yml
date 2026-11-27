@@ -1,0 +1,29 @@
+name: Update changelog
+description: Prepends a "## <version> (<date>)" section with the release notes to a Markdown changelog.
+inputs:
+  version:
+    description: Version being released, without the tag prefix.
+    required: true
+  notes-file:
+    description: File holding the Markdown release notes (next-version's notes-file output).
+    required: true
+  file:
+    description: Changelog path, created when missing.
+    default: CHANGELOG.md
+  compare-url:
+    description: Link for the section title (e.g. .../compare/v1.0.0...v1.1.0). Optional.
+    default: ""
+  date:
+    description: Release date, YYYY-MM-DD. Defaults to today (UTC).
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_NOTES_FILE: ${{ inputs.notes-file }}
+        INPUT_FILE: ${{ inputs.file }}
+        INPUT_COMPARE_URL: ${{ inputs.compare-url }}
+        INPUT_DATE: ${{ inputs.date }}
+      run: node "$GITHUB_ACTION_PATH/index.mjs"

@@ -4,49 +4,46 @@ on:
   pull_request:
   push:
     branches: [main]
-  merge_group:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  test:
-    name: Unit tests (node ${{ matrix.node }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      matrix:
-        # The composite actions run on the runner's preinstalled node, so cover the oldest supported too.
-        node: ["20", "24"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ matrix.node }}
-      - run: npm test
-
-  lint:
-    name: actionlint + self references
+  actionlint:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: actionlint
-        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
-      # Reusable workflows must call this repo's actions by a full ref; all of them must use the same one.
-      - name: Self references use one ref
+        run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+          .github/workflows/*.yml templates/*/workflows/*.yml
+      - name: Template JSON
+        run: find templates -name '*.json' -print0 | xargs -0 -r -n1 jq empty
+
+  sync-config:
+    name: Sync config
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Templates exist
         run: |
-          refs="$(grep -rhoE "${GITHUB_REPOSITORY}/actions/[a-z0-9-]+@[^[:space:]]+" .github/workflows | sed 's/.*@//' | sort -u)"
-          echo "refs in use: ${refs:-none}"
-          if (( $(grep -c . <<<"$refs") > 1 )); then
-            echo "::error::reusable workflows reference this repo's actions with different refs: $(tr '\n' ' ' <<<"$refs")"
-            exit 1
-          fi
+          missing=0
+          while IFS= read -r f; do
+            [[ -f "$f" ]] || { echo "::error file=updatecli/values.yaml::missing template $f"; missing=1; }
+          done < <(yq -r '.files[].from' updatecli/values.yaml)
+          exit "$missing"
+      - uses: updatecli/updatecli-action@8aa7bec31d6463e47c947f06c6b1df7dba276e07 # v3.11.0
+        with:
+          version: v0.125.0 # keep in sync with sync.yml
+      # Renders the manifest without credentials: catches unknown profiles/file ids and template
+      # errors. What would change in the target repositories: run Sync by hand with dry-run.
+      - name: Render manifest
+        run: >-
+          updatecli manifest show --disable-prepare --disable-version-check
+          --config updatecli/sync.yaml --values updatecli/values.yaml > /dev/null

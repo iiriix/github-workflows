@@ -1,0 +1,73 @@
+# Syncs templates/ to the repositories in values.yaml: one auto-merged PR per repository.
+# Rendered with values.yaml (Go templates + sprig); there's nothing to edit here to add a repository.
+#   updatecli pipeline diff  --config updatecli/sync.yaml --values updatecli/values.yaml  # preview
+#   updatecli pipeline apply --config updatecli/sync.yaml --values updatecli/values.yaml # push + PRs
+name: "ci: sync workflows from {{ .owner }}/github-workflows"
+pipelineid: workflows-sync
+
+{{- /* Per repository: its file ids = files of its profiles + its extra files, without duplicates. */}}
+{{- $repoFiles := dict }}
+{{- range $repo, $cfg := .repos }}
+{{-   $ids := list }}
+{{-   range $profile := ($cfg.profiles | default list) }}
+{{-     if not (hasKey $.profiles $profile) }}{{ fail (printf "repo %s: unknown profile %q" $repo $profile) }}{{ end }}
+{{-     $ids = concat $ids (get $.profiles $profile) }}
+{{-   end }}
+{{-   $ids = concat $ids ($cfg.files | default list) | uniq }}
+{{-   range $id := $ids }}
+{{-     if not (hasKey $.files $id) }}{{ fail (printf "repo %s: unknown file id %q" $repo $id) }}{{ end }}
+{{-   end }}
+{{-   $_ := set $repoFiles $repo $ids }}
+{{- end }}
+
+scms:
+{{- range $repo, $_ := $repoFiles }}
+  {{ $repo }}:
+    kind: github
+    spec:
+      owner: {{ $.owner }}
+      repository: {{ $repo }}
+      branch: main
+      # No credentials here: updatecli reads UPDATECLI_GITHUB_TOKEN (then GITHUB_TOKEN). In CI
+      # that's the sync App's installation token, so PRs and commits are the App's.
+      commitusingapi: true # commits made by the API are signed (verified) by GitHub
+      commitmessage:
+        type: ci # target name "sync <path>" -> commit "ci: sync <path>"
+{{- end }}
+
+sources:
+{{- range $id, $file := .files }}
+  {{ $id }}:
+    name: "{{ $file.from }}"
+    kind: file
+    spec:
+      file: {{ $file.from }}
+{{- end }}
+
+targets:
+{{- range $repo, $ids := $repoFiles }}
+{{-   range $id := $ids }}
+  {{ $repo }}--{{ $id }}:
+    name: "sync {{ (get $.files $id).to }}"
+    kind: file
+    scmid: {{ $repo }}
+    sourceid: {{ $id }}
+    spec:
+      file: {{ (get $.files $id).to }}
+      forcecreate: true
+{{-   end }}
+{{- end }}
+
+actions:
+{{- range $repo, $_ := $repoFiles }}
+  {{ $repo }}:
+    kind: github/pullrequest
+    scmid: {{ $repo }}
+    # Conventional title: passes the PR title check, and `ci` releases nothing.
+    title: "ci: sync workflows from {{ $.owner }}/github-workflows"
+    spec:
+      mergemethod: squash
+      usetitleforautomerge: true
+      merge:
+        strategy: auto
+{{- end }}

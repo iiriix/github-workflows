@@ -1,20 +1,13 @@
-# Releases this repository: vX.Y.Z tag + GitHub release from Conventional Commits, and moves the
-# floating tag callers pin to (v0.N while below 1.0.0, vN after).
+# Every merge to main: release (version from the Conventional Commit titles since the last tag),
+# move the floating vX tag callers pin to, then sync templates/ to the target repositories.
+# Syncing after the release means templates pinned to a new major only land once that tag exists.
 name: Release
 
 on:
   push:
     branches: [main]
-  workflow_dispatch:
-    inputs:
-      force-bump:
-        description: Release even without releasable commits.
-        type: choice
-        options: [auto, patch, minor, major]
-        default: auto
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: release
@@ -22,53 +15,48 @@ concurrency:
 
 jobs:
   release:
+    name: Release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write # tags and releases
+      contents: write # tags, GitHub release
+      issues: write # "released in vX.Y.Z" comments
+      pull-requests: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - id: next
-        uses: ./actions/next-version
+      - uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+        id: semantic
         with:
-          force-bump: ${{ inputs.force-bump != 'auto' && inputs.force-bump || '' }}
-
-      - name: Pick version
-        id: version
-        if: steps.next.outputs.release == 'true'
+          semantic_version: "25" # 26 requires Node 26; the action runs on Node 24
+          extra_plugins: |
+            conventional-changelog-conventionalcommits@9
         env:
-          NEXT: ${{ steps.next.outputs.version }}
-          PREVIOUS_TAG: ${{ steps.next.outputs.previous-tag }}
-        run: |
-          version="$NEXT"
-          if [[ -z "$PREVIOUS_TAG" ]]; then version=0.1.0; fi # first release
-          IFS=. read -r major minor _ <<<"$version"
-          if (( major == 0 )); then floating="v0.$minor"; else floating="v$major"; fi
-          # Reusable workflows call this repo's actions at the floating tag; it has to match.
-          refs="$(grep -rhoE "${GITHUB_REPOSITORY}/actions/[a-z0-9-]+@[^[:space:]]+" .github/workflows | sed 's/.*@//' | sort -u)"
-          if [[ -n "$refs" && "$refs" != "$floating" ]]; then
-            echo "::error::v$version needs the reusable workflows to reference @$floating, but they use: $refs. Update them first."
-            exit 1
-          fi
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "floating=$floating" >> "$GITHUB_OUTPUT"
+          GITHUB_TOKEN: ${{ github.token }}
 
-      - name: Create release and move ${{ steps.version.outputs.floating }}
-        if: steps.next.outputs.release == 'true'
+      - name: Move floating tag
+        if: steps.semantic.outputs.new_release_published == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-          FLOATING: ${{ steps.version.outputs.floating }}
-          NOTES_FILE: ${{ steps.next.outputs.notes-file }}
+          TAG: v${{ steps.semantic.outputs.new_release_major_version }}
+          SHA: ${{ steps.semantic.outputs.new_release_git_head }}
+          VERSION: ${{ steps.semantic.outputs.new_release_version }}
         run: |
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$NOTES_FILE" --latest
-          if gh api "repos/$GITHUB_REPOSITORY/git/refs/tags/$FLOATING" >/dev/null 2>&1; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$FLOATING" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --silent 2>/dev/null; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$SHA" -F force=true --silent
           else
-            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$FLOATING" -f sha="$GITHUB_SHA" >/dev/null
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$SHA" --silent
           fi
-          echo "## Released $TAG, $FLOATING -> ${GITHUB_SHA::7}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Released **v$VERSION** and moved \`$TAG\` to it." >> "$GITHUB_STEP_SUMMARY"
+
+  # Runs after every merge, released or not (a `ci:` template change releases nothing). Repositories
+  # without changes get no PR.
+  sync:
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sync.yml
+    secrets: inherit

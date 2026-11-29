@@ -1,0 +1,13 @@
+# Squash-merge titles drive the release version (release.yml), so they must be Conventional Commits.
+name: PR title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  conventional:
+    uses: ./.github/workflows/conventional-pr-title.yml

@@ -1,0 +1,30 @@
+# What gets synced where. This is the only file to edit when adding a repository or a template.
+# Rendered by updatecli/sync.yaml; see README.md ("Syncing to repositories").
+
+owner: iiriix
+
+# Every file that can be synced: an id, the template in this repository, the path in the target.
+files:
+  pr-title:
+    from: templates/common/workflows/pr-title.yml
+    to: .github/workflows/pr-title.yml
+  firefox-addon-ci:
+    from: templates/firefox-addon/workflows/ci.yml
+    to: .github/workflows/ci.yml
+  firefox-addon-release:
+    from: templates/firefox-addon/workflows/release.yml
+    to: .github/workflows/release.yml
+  firefox-addon-releaserc:
+    from: templates/firefox-addon/.releaserc.json
+    to: .releaserc.json
+
+# Named sets of file ids, for repositories of the same kind.
+profiles:
+  common: [pr-title]
+  firefox-addon: [firefox-addon-ci, firefox-addon-release, firefox-addon-releaserc]
+
+# Target repositories (owned by `owner`): the profiles they get, plus single extra file ids.
+# Each repository gets one PR with all its files. Files are added or overwritten, never deleted.
+repos:
+  varzesh3-video-tweaks:
+    profiles: [common, firefox-addon]

@@ -1,378 +1,170 @@
-# Reusable: release a Firefox add-on from its default branch.
-#
-#   plan     next version from the latest vX.Y.Z tag + Conventional Commits since (no release if none)
-#   build    stamp the version into manifest.json, lint + test, package with web-ext
-#   release  commit manifest.json + CHANGELOG.md to the branch as a GitHub App (signed, via the API),
-#            then tag it and create the GitHub release with the package attached
-#   amo      submit the same package to addons.mozilla.org (in a deployment environment)
-#
-# Each stage is its own job, so "Re-run failed jobs" retries only what failed (e.g. an AMO outage).
+# Reusable: release a Firefox add-on with semantic-release and submit it to addons.mozilla.org.
 name: Firefox add-on release
 
 on:
   workflow_call:
     inputs:
+      dry-run:
+        description: Only report the next version; release nothing.
+        type: boolean
+        default: false
       node-version:
         type: string
         default: "24"
-      manifest-path:
-        type: string
-        default: manifest.json
-      changelog-file:
-        description: Changelog to update in the release commit; empty to skip.
-        type: string
-        default: CHANGELOG.md
       check-command:
-        description: Lint + test command, run after the version is stamped.
+        description: Lint + test command.
         type: string
         default: npm run check
-      build-command:
-        description: Packaging command (must write a single .zip to artifacts-dir).
-        type: string
-        default: npx web-ext build --overwrite-dest
       artifacts-dir:
+        description: Directory the build writes the .zip to.
         type: string
         default: web-ext-artifacts
-      tag-prefix:
-        type: string
-        default: v
-      force-bump:
-        description: patch, minor or major to release even without releasable commits; empty for automatic.
+      release-config:
+        description: >-
+          semantic-release config as JSON. If set, it replaces the repository's .releaserc.json;
+          if empty, the repository's .releaserc.json is used.
         type: string
         default: ""
-      dry-run:
-        description: Only plan and build; commit, tag, release and submit nothing.
-        type: boolean
-        default: false
+      semantic-release-plugins:
+        description: Plugins to install besides semantic-release's defaults, one npm spec per line.
+        type: string
+        default: |
+          @semantic-release/exec@7
+          conventional-changelog-conventionalcommits@9
       amo-channel:
         description: listed or unlisted.
         type: string
         default: listed
       amo-environment:
-        description: Deployment environment of the AMO job (holds the AMO secrets and any approval rule).
+        description: Deployment environment of the AMO job (holds the AMO secrets).
         type: string
         default: addons.mozilla.org
-      amo-approval-timeout:
-        description: Milliseconds to wait for AMO approval; 0 returns after the upload is accepted.
+      semantic-release-version:
         type: string
-        default: "0"
-      amo-metadata-file:
-        description: Extra JSON for `web-ext sign --amo-metadata` (only needed for a first submission).
-        type: string
-        default: ""
-      web-ext-version:
-        type: string
-        default: 10.8.0
+        default: "25" # 26 requires Node 26; the action runs on Node 24
     secrets:
-      RELEASE_APP_CLIENT_ID:
-        description: Client ID of the GitHub App that commits the version bump and creates the release.
-        required: false
-      RELEASE_APP_PRIVATE_KEY:
-        description: Private key of that GitHub App.
-        required: false
       AMO_API_KEY:
         description: addons.mozilla.org API key (JWT issuer).
-        required: false
+        required: true
       AMO_API_SECRET:
         description: addons.mozilla.org API secret (JWT secret).
-        required: false
-    outputs:
-      released:
-        description: '"true" when a new version was released.'
-        value: ${{ jobs.release.outputs.sha != '' }}
-      version:
-        value: ${{ jobs.plan.outputs.version }}
-      tag:
-        value: ${{ jobs.plan.outputs.tag }}
+        required: true
 
 permissions:
   contents: read
 
 jobs:
-  plan:
-    name: Plan version
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      release: ${{ steps.skip.outputs.skip != 'true' && steps.next.outputs.release == 'true' }}
-      version: ${{ steps.next.outputs.version }}
-      tag: ${{ steps.next.outputs.tag }}
-      previous-tag: ${{ steps.next.outputs.previous-tag }}
-      notes: ${{ steps.next.outputs.notes }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # tags + history since the last release
-          persist-credentials: false
-
-      - name: Check branch and commit
-        id: skip
-        env:
-          DRY_RUN: ${{ inputs.dry-run }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          if [[ "$DRY_RUN" != true && "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
-            echo "::error::Releases are made from $DEFAULT_BRANCH only (this run is on $GITHUB_REF). Use dry-run elsewhere."
-            exit 1
-          fi
-          # The release commit itself (e.g. on a re-run of an older push) never releases again.
-          if git log -1 --format=%s | grep -q '^chore(release): '; then
-            echo "::notice::HEAD is a release commit; nothing to release."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Read current version
-        id: current
-        env:
-          MANIFEST: ${{ inputs.manifest-path }}
-        run: echo "version=$(jq -er .version "$MANIFEST")" >> "$GITHUB_OUTPUT"
-
-      - name: Next version
-        id: next
-        uses: iiriix/github-workflows/actions/next-version@v0.1
-        with:
-          tag-prefix: ${{ inputs.tag-prefix }}
-          base-version: ${{ steps.current.outputs.version }} # used until the first tag exists
-          force-bump: ${{ inputs.force-bump }}
-
-      - name: Summary
-        env:
-          RELEASE: ${{ steps.skip.outputs.skip != 'true' && steps.next.outputs.release == 'true' }}
-          TAG: ${{ steps.next.outputs.tag }}
-          PREVIOUS: ${{ steps.next.outputs.previous-version }}
-          NOTES_FILE: ${{ steps.next.outputs.notes-file }}
-          DRY_RUN: ${{ inputs.dry-run }}
-        run: |
-          {
-            if [[ "$RELEASE" == true ]]; then
-              echo "## Releasing $TAG (from $PREVIOUS)$([[ "$DRY_RUN" == true ]] && echo ' — dry run')"
-              echo
-              cat "$NOTES_FILE"
-            else
-              echo "## No release"
-              echo
-              echo "No \`feat\`, \`fix\`, \`perf\`, \`revert\` or breaking commits since $PREVIOUS."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  build:
-    name: Build ${{ needs.plan.outputs.tag }}
-    needs: plan
-    if: needs.plan.outputs.release == 'true'
+  release:
+    name: Release
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      published: ${{ steps.semantic.outputs.new_release_published }}
+      version: ${{ steps.semantic.outputs.new_release_version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check branch
+        if: github.ref_name != github.event.repository.default_branch
+        run: |
+          echo "::error::Run this on ${{ github.event.repository.default_branch }}, not $GITHUB_REF_NAME."
+          exit 1
+
+      - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ inputs.node-version }}
           cache: npm
 
       - run: npm ci --ignore-scripts
 
-      - name: Stamp version into ${{ inputs.manifest-path }}
-        env:
-          MANIFEST: ${{ inputs.manifest-path }}
-          VERSION: ${{ needs.plan.outputs.version }}
-        # Keeps the file's own indentation so the release commit diff is only the version line.
-        run: |
-          node -e '
-            const fs = require("fs");
-            const [file, version] = process.argv.slice(1);
-            const text = fs.readFileSync(file, "utf8");
-            const indent = (text.match(/^[ \t]+(?=")/m) || ["  "])[0];
-            fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(text), version }, null, indent) + "\n");
-          ' "$MANIFEST" "$VERSION"
-          git diff --stat
-
       - name: Check
         run: ${{ inputs.check-command }}
 
-      - name: Build
-        run: ${{ inputs.build-command }}
-
-      - name: Verify and stage package
+      - name: semantic-release config
         env:
-          DIR: ${{ inputs.artifacts-dir }}
-          MANIFEST: ${{ inputs.manifest-path }}
-          VERSION: ${{ needs.plan.outputs.version }}
+          CONFIG: ${{ inputs.release-config }}
         run: |
-          shopt -s nullglob
-          zips=("$DIR"/*.zip)
-          if (( ${#zips[@]} != 1 )); then
-            echo "::error::expected exactly one .zip in $DIR, found ${#zips[@]}"
+          if [[ -n "$CONFIG" ]]; then
+            printf '%s\n' "$CONFIG" | jq . > .releaserc.json
+            echo "Using the release-config input."
+          elif [[ -f .releaserc.json ]]; then
+            echo "Using the repository's .releaserc.json."
+          else
+            echo "::error::No .releaserc.json in the repository and no release-config input."
             exit 1
           fi
-          got="$(unzip -p "${zips[0]}" manifest.json | jq -r .version)"
-          if [[ "$got" != "$VERSION" ]]; then
-            echo "::error::package manifest version is $got, expected $VERSION"
-            exit 1
-          fi
-          echo "Built ${zips[0]} ($(du -h "${zips[0]}" | cut -f1))"
-          # The stamped manifest travels with the package, so the release commit holds exactly
-          # the manifest that was tested and packaged.
-          mkdir -p "$RUNNER_TEMP/stage"
-          cp "${zips[0]}" "$MANIFEST" "$RUNNER_TEMP/stage/"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+        id: semantic
         with:
-          name: release-${{ needs.plan.outputs.tag }}
-          path: ${{ runner.temp }}/stage/
+          semantic_version: ${{ inputs.semantic-release-version }}
+          extra_plugins: ${{ inputs.semantic-release-plugins }}
+          dry_run: ${{ inputs.dry-run }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Summary
+        env:
+          PUBLISHED: ${{ steps.semantic.outputs.new_release_published }}
+          VERSION: ${{ steps.semantic.outputs.new_release_version }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          if [[ "$PUBLISHED" != true ]]; then
+            echo "No release: no feat, fix or breaking change since the last tag." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$DRY_RUN" == true ]]; then
+            echo "Dry run: the next release would be **v$VERSION**." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Released **v$VERSION**." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - if: steps.semantic.outputs.new_release_published == 'true' && !inputs.dry-run
+        uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: ${{ inputs.artifacts-dir }}/*.zip
           if-no-files-found: error
-          retention-days: 30
-
-  release:
-    name: Release ${{ needs.plan.outputs.tag }}
-    needs: [plan, build]
-    if: needs.plan.outputs.release == 'true' && !inputs.dry-run
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      sha: ${{ steps.commit.outputs.sha || steps.resume.outputs.sha }}
-    steps:
-      - name: Check secrets
-        env:
-          CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
-          PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-        run: |
-          if [[ -z "$CLIENT_ID" || -z "$PRIVATE_KEY" ]]; then
-            echo "::error title=Release app secrets missing::Set RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY (see the github-workflows README)."
-            exit 1
-          fi
-
-      - name: GitHub App token
-        id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-${{ needs.plan.outputs.tag }}
-          path: ${{ runner.temp }}/release
-
-      - name: Write release notes
-        id: notes
-        env:
-          NOTES: ${{ needs.plan.outputs.notes }}
-        run: |
-          printf '%s\n' "$NOTES" > "$RUNNER_TEMP/release-notes.md"
-          echo "file=$RUNNER_TEMP/release-notes.md" >> "$GITHUB_OUTPUT"
-
-      # On a re-run after the commit already landed, pick that commit up instead of failing.
-      - name: Find an earlier release commit
-        id: resume
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          BRANCH: ${{ github.ref_name }}
-          HEADLINE: "chore(release): ${{ needs.plan.outputs.tag }} [skip ci]"
-        run: |
-          read -r sha parent subject < <(gh api "repos/$GITHUB_REPOSITORY/commits/$BRANCH" \
-            --jq '[.sha, .parents[0].sha, (.commit.message | split("\n")[0])] | join(" ")')
-          if [[ "$parent" == "$GITHUB_SHA" && "$subject" == "$HEADLINE" ]]; then
-            echo "::notice::Release commit $sha already on $BRANCH; reusing it."
-            echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Update files
-        if: steps.resume.outputs.sha == ''
-        env:
-          MANIFEST: ${{ inputs.manifest-path }}
-        run: cp "$RUNNER_TEMP/release/manifest.json" "$MANIFEST"
-
-      - name: Update changelog
-        if: steps.resume.outputs.sha == '' && inputs.changelog-file != ''
-        uses: iiriix/github-workflows/actions/update-changelog@v0.1
-        with:
-          file: ${{ inputs.changelog-file }}
-          version: ${{ needs.plan.outputs.version }}
-          notes-file: ${{ steps.notes.outputs.file }}
-          compare-url: ${{ needs.plan.outputs.previous-tag && format('{0}/{1}/compare/{2}...{3}', github.server_url, github.repository, needs.plan.outputs.previous-tag, needs.plan.outputs.tag) || '' }}
-
-      - name: Commit release
-        id: commit
-        if: steps.resume.outputs.sha == ''
-        uses: iiriix/github-workflows/actions/signed-commit@v0.1
-        with:
-          token: ${{ steps.app.outputs.token }}
-          branch: ${{ github.ref_name }}
-          expected-head: ${{ github.sha }}
-          message: "chore(release): ${{ needs.plan.outputs.tag }} [skip ci]"
-          files: |
-            ${{ inputs.manifest-path }}
-            ${{ inputs.changelog-file }}
-
-      - name: Tag and create GitHub release
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          TAG: ${{ needs.plan.outputs.tag }}
-          SHA: ${{ steps.commit.outputs.sha || steps.resume.outputs.sha }}
-          NOTES_FILE: ${{ steps.notes.outputs.file }}
-          DIR: ${{ runner.temp }}/release
-        run: |
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::notice::Release $TAG already exists."
-            exit 0
-          fi
-          gh release create "$TAG" "$DIR"/*.zip \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$SHA" \
-            --title "$TAG" \
-            --notes-file "$NOTES_FILE" \
-            --latest
-          echo "## Released [$TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"
+          retention-days: 7
 
   amo:
-    name: Submit ${{ needs.plan.outputs.tag }} to AMO
-    needs: [plan, release]
-    if: needs.release.result == 'success'
+    name: Submit to AMO
+    needs: release
+    if: needs.release.outputs.published == 'true' && !inputs.dry-run
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions: {}
     environment:
       name: ${{ inputs.amo-environment }}
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@v7
         with:
-          name: release-${{ needs.plan.outputs.tag }}
-          path: ${{ runner.temp }}/release
+          persist-credentials: false
 
-      - name: Locate package
-        id: package
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: ${{ runner.temp }}/package
+
+      - name: Unpack
+        run: unzip -q "$RUNNER_TEMP"/package/*.zip -d "$RUNNER_TEMP/addon"
+
+      - name: web-ext sign
         env:
-          NOTES: ${{ needs.plan.outputs.notes }}
-          DIR: ${{ runner.temp }}/release
+          WEB_EXT_API_KEY: ${{ secrets.AMO_API_KEY }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_API_SECRET }}
+          CHANNEL: ${{ inputs.amo-channel }}
         run: |
-          printf '%s\n' "$NOTES" > "$RUNNER_TEMP/release-notes.md"
-          zips=("$DIR"/*.zip)
-          echo "zip=${zips[0]}" >> "$GITHUB_OUTPUT"
-
-      - name: Submit
-        id: submit
-        uses: iiriix/github-workflows/actions/amo-submit@v0.1
-        with:
-          source: ${{ steps.package.outputs.zip }}
-          api-key: ${{ secrets.AMO_API_KEY }}
-          api-secret: ${{ secrets.AMO_API_SECRET }}
-          channel: ${{ inputs.amo-channel }}
-          release-notes-file: ${{ runner.temp }}/release-notes.md
-          metadata-file: ${{ inputs.amo-metadata-file }}
-          approval-timeout: ${{ inputs.amo-approval-timeout }}
-          web-ext-version: ${{ inputs.web-ext-version }}
-
-      - name: Keep signed package
-        if: inputs.amo-approval-timeout != '0'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: signed-${{ needs.plan.outputs.tag }}
-          path: ${{ steps.submit.outputs.artifacts-dir }}/*.xpi
-          if-no-files-found: warn
+          npx --no web-ext sign \
+            --no-config-discovery --no-input \
+            --source-dir "$RUNNER_TEMP/addon" --artifacts-dir "$RUNNER_TEMP/signed" \
+            --channel "$CHANNEL" --approval-timeout 0

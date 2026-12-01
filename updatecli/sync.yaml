@@ -64,7 +64,7 @@ actions:
     kind: github/pullrequest
     scmid: {{ $repo }}
     # Conventional title: passes the PR title check, and `ci` releases nothing.
-    title: "ci: sync workflows from {{ $.owner }}/github-workflows"
+    title: "ci: sync workflows"
     spec:
       mergemethod: squash
       usetitleforautomerge: true

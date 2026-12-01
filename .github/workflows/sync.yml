@@ -37,6 +37,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # Scope the token to the sync targets. An empty list would give a token for every repository
+      # the App is installed on, so fail instead.
+      - name: Target repositories
+        id: targets
+        run: |
+          repos=$(yq -r '.repos | keys | join(",")' updatecli/values.yaml)
+          [[ -n "$repos" ]] || { echo "::error file=updatecli/values.yaml::no repos to sync"; exit 1; }
+          echo "repos=$repos" >> "$GITHUB_OUTPUT"
+
       # Installation token of the sync App: PRs and commits are the App's, not yours.
       - uses: actions/create-github-app-token@v3
         id: app-token
@@ -44,6 +53,7 @@ jobs:
           client-id: ${{ vars.SYNC_APP_CLIENT_ID }}
           private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.targets.outputs.repos }}
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: write

@@ -24,7 +24,7 @@ jobs:
         run: find templates -name '*.json' -print0 | xargs -0 -r -n1 jq empty
 
   sync-config:
-    name: Sync config
+    name: Validate sync config
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -59,4 +59,3 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/sync.yml
-    secrets: inherit

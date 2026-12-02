@@ -30,8 +30,7 @@ One-time setup:
 
 1. A sync GitHub App with **Contents**, **Pull requests** and **Workflows** read and write,
    installed on the target repositories only.
-2. Here: variable `SYNC_APP_CLIENT_ID` and secret `SYNC_APP_PRIVATE_KEY`.
-3. In each target repository: enable **Allow auto-merge**, add a ruleset on `main` requiring the
+2. In each target repository: enable **Allow auto-merge**, add a ruleset on `main` requiring the
    status checks (no required approvals), and ignore `iiriix/github-workflows` in `dependabot.yml`.
 
 ## Versioning

@@ -30,6 +30,7 @@ jobs:
     name: Sync templates
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: wf-sync
     permissions:
       contents: read
     steps:
@@ -50,7 +51,7 @@ jobs:
       - uses: actions/create-github-app-token@v3
         id: app-token
         with:
-          client-id: ${{ vars.SYNC_APP_CLIENT_ID }}
+          client-id: ${{ secrets.SYNC_APP_CLIENT_ID }}
           private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.targets.outputs.repos }}

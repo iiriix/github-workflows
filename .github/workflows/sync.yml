@@ -9,6 +9,11 @@ on:
       dry-run:
         type: boolean
         default: false
+    secrets:
+      SYNC_APP_CLIENT_ID:
+        required: true
+      SYNC_APP_PRIVATE_KEY:
+        required: true
   workflow_dispatch:
     inputs:
       dry-run:

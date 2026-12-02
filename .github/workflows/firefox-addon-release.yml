@@ -42,6 +42,13 @@ on:
       semantic-release-version:
         type: string
         default: "25" # 26 requires Node 26; the action runs on Node 24
+    secrets:
+      AMO_API_KEY:
+        description: addons.mozilla.org API key (JWT issuer).
+        required: true
+      AMO_API_SECRET:
+        description: addons.mozilla.org API secret (JWT secret).
+        required: true
 
 permissions:
   contents: read
